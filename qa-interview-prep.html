@@ -181,6 +181,11 @@ textarea.ans:focus{outline:none;border-color:var(--p)}
 .notes-empty{text-align:center;padding:60px 20px;color:#9ca3af}
 .notes-empty p{font-size:14px;margin-top:8px}
 .notes-count{font-size:10px;background:rgba(167,139,250,.25);color:#a78bfa;padding:2px 6px;border-radius:8px;flex-shrink:0}
+.rec-status{font-size:12px;color:var(--g6);margin:-4px 0 8px;min-height:0}
+.rec-status:empty{display:none}
+.btn.recording{background:#dc2626;color:#fff;border-color:#dc2626}
+.mcq-ai{margin-top:10px;padding:12px 14px;border-radius:8px;background:#f5f3ff;border-left:4px solid #7c3aed;font-size:13px;line-height:1.6;color:#1f2937}
+
 /* Highlights */
 mark.hl{color:#111827;border-radius:2px;cursor:pointer;padding:1px 0}
 .hl-y{background:#fef08a}.hl-g{background:#bbf7d0}.hl-b{background:#bfdbfe}.hl-p{background:#fbcfe8}
@@ -868,6 +873,7 @@ function markCode(mid, idx) {
 
 // ─── NAVIGATION ──────────────────────────────────────────────────────────────
 function navigate(view, mid) {
+  stopVoice();
   state = { view, mid: mid || null, tab: 'topics', quizIdx: 0, quizAns: {}, quizDone: false };
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
   if (view === 'dashboard')    document.getElementById('nav-dashboard')?.classList.add('active');
@@ -881,8 +887,9 @@ function navigate(view, mid) {
 }
 
 function switchTab(tab) {
+  stopVoice();
   state.tab = tab;
-  if (tab === 'mcq') { state.quizIdx = 0; state.quizAns = {}; state.quizDone = false; }
+  if (tab === 'mcq') resumeQuiz();
   render();
 }
 
@@ -1024,6 +1031,84 @@ function renderTopics(m) {
   </div>`;
 }
 
+// Open the quiz where it was left: saved answers are restored from progress.
+function resumeQuiz() {
+  const m = ALL_MODULES.find(x => x.id === state.mid);
+  const total = m?.mcqs?.length || 0;
+  state.quizAns = { ...((progress[state.mid] || {}).mcq || {}) };
+  let next = 0;
+  while (next < total && state.quizAns[next] !== undefined) next++;
+  state.quizDone = total > 0 && next >= total;
+  state.quizIdx = state.quizDone ? 0 : next;
+}
+
+function answerMCQ(mid, idx, ans) {
+  state.quizAns[idx] = ans;
+  markMCQ(mid, idx, ans);   // saves progress (and syncs to Firebase)
+  render();
+}
+
+// ── Ask AI about a quiz question ──
+const mcqAi = {};   // `${mid}:${idx}` → { loading } | { text } | { error }
+
+function plainText(html) {
+  const d = document.createElement('div');
+  d.innerHTML = html;
+  return d.textContent;
+}
+
+function mcqAiHtml(a) {
+  if (!a) return '';
+  if (a.loading) return '<span style="color:#6b7280">🤖 Thinking…</span>';
+  if (a.error)   return `<span style="color:#dc2626">${escHtml(a.error)}</span>`;
+  return md(a.text);
+}
+
+function mcqAiBlock(mid, idx) {
+  const a = mcqAi[`${mid}:${idx}`];
+  return `<div style="margin-top:10px">
+    <button class="btn btn-o btn-sm" onclick="askMcqAI('${mid}',${idx})">🤖 ${a?.text ? 'Ask AI again' : 'Ask AI'}</button>
+    <div class="mcq-ai" id="mcqai-${mid}-${idx}" style="display:${a ? 'block' : 'none'}">${mcqAiHtml(a)}</div>
+  </div>`;
+}
+
+async function askMcqAI(mid, idx) {
+  const key = `${mid}:${idx}`;
+  if (mcqAi[key]?.loading) return;
+  const m = ALL_MODULES.find(x => x.id === mid);
+  const q = m.mcqs[idx];
+  const L = ['A','B','C','D'];
+  const show = () => {
+    const el = document.getElementById(`mcqai-${mid}-${idx}`);
+    if (el) { el.style.display = 'block'; el.innerHTML = mcqAiHtml(mcqAi[key]); }
+  };
+  // The prompt is built from the question itself; the known answer is included so the tutor stays accurate.
+  const prompt = [
+    `I can't work out this multiple-choice question from the module "${m.title}".`,
+    '',
+    `Question: ${plainText(q.q)}`,
+    '',
+    ...q.opts.map((o, j) => `${L[j]}. ${plainText(o)}`),
+    '',
+    `The answer key says ${L[q.ans]} is correct.`,
+    '',
+    `Explain it to me: the concept being tested, why ${L[q.ans]} is right, and briefly why each other option is wrong. ` +
+    `Finish with one practical example from real QA work. Keep it under 220 words.`
+  ].join('\n');
+  mcqAi[key] = { loading: true };
+  show();
+  try {
+    const text = await callClaude(
+      [{ role: 'user', content: prompt }],
+      'You are a QA interview coach helping a senior QA Manager prepare for interviews. Be clear, accurate and concise. Use short paragraphs or bullet points.'
+    );
+    mcqAi[key] = { text };
+  } catch(e) {
+    mcqAi[key] = { error: e.message === 'NO_KEY' ? 'Please add your Claude API key in Settings first.' : `Error: ${e.message}` };
+  }
+  show();
+}
+
 function renderMCQ(m) {
   if (!m.mcqs?.length) return `<div class="card"><p class="text-gray">No MCQs for this module.</p></div>`;
   if (state.quizDone) {
@@ -1055,6 +1140,7 @@ function renderMCQ(m) {
           return `<div class="${cls}"><div class="opt-ltr">${['A','B','C','D'][j]}</div>${o}</div>`;
         }).join('')}
         <div class="expl"><strong>Explanation:</strong> ${q.expl}</div>
+        ${mcqAiBlock(m.id, i)}
       </div>`;
     }).join('')}`;
   }
@@ -1079,17 +1165,168 @@ function renderMCQ(m) {
           else if (j === sel) cls += ' wrong';
           else if (j === q.ans) cls += ' show-ok';
         } else if (j === sel) cls += ' sel';
-        const click = submitted ? '' : `onclick="state.quizAns[${idx}]=${j};render()"`;
+        const click = submitted ? '' : `onclick="answerMCQ('${m.id}',${idx},${j})"`;
         return `<div class="${cls}" ${click}><div class="opt-ltr">${['A','B','C','D'][j]}</div>${o}</div>`;
       }).join('')}
       ${submitted ? `<div class="expl"><strong>${correct?'✅ Correct!':'❌ Incorrect.'}</strong> ${q.expl}</div>` : ''}
+      ${mcqAiBlock(m.id, idx)}
     </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:6px">
-      ${!submitted && sel !== undefined ? `<button class="btn btn-p" onclick="markMCQ('${m.id}',${idx},state.quizAns[${idx}]);render()">Submit Answer</button>` : ''}
-      ${!submitted && sel === undefined ? `<button class="btn btn-p" disabled>Select an answer</button>` : ''}
+      ${!submitted ? `<button class="btn btn-p" disabled>Select an answer</button>` : ''}
       ${submitted && idx < m.mcqs.length-1 ? `<button class="btn btn-p" onclick="state.quizIdx=${idx+1};render()">Next Question →</button>` : ''}
       ${submitted && idx === m.mcqs.length-1 ? `<button class="btn btn-s" onclick="state.quizDone=true;render()">View Results 🏁</button>` : ''}
     </div>`;
+}
+
+// ── Voice answers + AI rating for mock interviews ──
+// Speech is turned into text by the browser's own speech recognition (Chrome / Edge),
+// so only the transcript is sent to the AI.
+const mockDrafts = {};   // `${mid}:${idx}` → answer text (kept while the page is open)
+const mockVoice  = {};   // `${mid}:${idx}` → { seconds } of speaking time
+const mockAi     = {};   // `${mid}:${idx}` → { loading } | { text, rating } | { error }
+let voice = null;        // the recording in progress, if any
+
+function fmtSecs(s) { return Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); }
+
+function setRecStatus(mid, idx, msg) {
+  const el = document.getElementById(`recst-${mid}-${idx}`);
+  if (el) el.textContent = msg || '';
+}
+
+function toggleVoice(mid, idx) {
+  const key = `${mid}:${idx}`;
+  if (voice) {
+    const same = voice.key === key;
+    stopVoice();
+    if (same) return;
+  }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { setRecStatus(mid, idx, 'Voice capture isn\'t supported in this browser. Use Chrome or Edge, or type your answer.'); return; }
+
+  const base = (mockDrafts[key] || '').trim();
+  const rec  = new SR();
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.lang = 'en-IN';
+  voice = { key, mid, idx, rec, base, finalText: '', started: Date.now(), prior: mockVoice[key]?.seconds || 0, stopping: false };
+  const v = voice;
+
+  const write = interim => {
+    const text = [v.base, v.finalText.trim(), interim].filter(Boolean).join(' ');
+    mockDrafts[key] = text;
+    const ta = document.getElementById(`mock-${mid}-${idx}`);
+    if (ta) { ta.value = text; ta.scrollTop = ta.scrollHeight; }
+  };
+  rec.onresult = e => {
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const t = e.results[i][0].transcript;
+      if (e.results[i].isFinal) v.finalText += t + ' '; else interim += t;
+    }
+    write(interim.trim());
+  };
+  rec.onerror = e => {
+    if (e.error === 'no-speech' || e.error === 'aborted') return;
+    v.stopping = true;
+    v.error = e.error === 'not-allowed' || e.error === 'service-not-allowed'
+      ? 'Microphone access is blocked. Allow the microphone for this site in your browser, then try again.'
+      : e.error === 'audio-capture' ? 'No microphone was found.'
+      : 'Voice capture stopped unexpectedly. Please try again.';
+  };
+  rec.onend = () => {
+    // The browser ends a session after a pause — keep listening until Stop is pressed.
+    if (voice === v && !v.stopping) { try { rec.start(); return; } catch { /* fall through */ } }
+    finishVoice(v);
+  };
+  v.timer = setInterval(() => {
+    const btn = document.getElementById(`rec-${mid}-${idx}`);
+    if (btn) btn.textContent = `⏹ Stop (${fmtSecs((Date.now() - v.started) / 1000)})`;
+  }, 500);
+  try { rec.start(); } catch { finishVoice(v); return; }
+  const btn = document.getElementById(`rec-${mid}-${idx}`);
+  if (btn) { btn.textContent = '⏹ Stop (0:00)'; btn.classList.add('recording'); }
+  setRecStatus(mid, idx, '🔴 Listening… speak your answer, then press Stop.');
+}
+
+function stopVoice() {
+  if (!voice) return;
+  voice.stopping = true;
+  try { voice.rec.stop(); } catch { finishVoice(voice); }
+}
+
+function finishVoice(v) {
+  if (v.done) return;
+  v.done = true;
+  clearInterval(v.timer);
+  if (voice === v) voice = null;
+  const seconds = (Date.now() - v.started) / 1000;
+  if (v.finalText.trim()) mockVoice[v.key] = { seconds: v.prior + seconds };
+  mockDrafts[v.key] = [v.base, v.finalText.trim()].filter(Boolean).join(' ');
+  const ta = document.getElementById(`mock-${v.mid}-${v.idx}`);
+  if (ta) ta.value = mockDrafts[v.key];
+  const btn = document.getElementById(`rec-${v.mid}-${v.idx}`);
+  if (btn) { btn.textContent = '🎙 Speak answer'; btn.classList.remove('recording'); }
+  setRecStatus(v.mid, v.idx, v.error || (v.finalText.trim()
+    ? `Captured ${fmtSecs(seconds)} of speech. Fix any mis-heard words, then ask for AI feedback.`
+    : 'Nothing was heard. Check your microphone and try again.'));
+}
+
+function mockAiHtml(a) {
+  if (!a) return '';
+  if (a.loading) return '<span style="color:#6b7280">🤖 Reviewing your answer…</span>';
+  if (a.error)   return `<span style="color:#dc2626">${escHtml(a.error)}</span>`;
+  const stars = a.rating ? `<div style="font-size:15px;font-weight:700;margin-bottom:6px"><span style="color:#d97706">${'★'.repeat(a.rating)}${'☆'.repeat(5 - a.rating)}</span> AI rating: ${a.rating}/5</div>` : '';
+  return stars + md(a.text);
+}
+
+async function analyseMock(mid, idx) {
+  const key = `${mid}:${idx}`;
+  if (mockAi[key]?.loading) return;
+  if (voice?.key === key) stopVoice();
+  const show = () => {
+    const el = document.getElementById(`mockai-${mid}-${idx}`);
+    if (el) { el.style.display = 'block'; el.innerHTML = mockAiHtml(mockAi[key]); }
+  };
+  const ta = document.getElementById(`mock-${mid}-${idx}`);
+  const answer = (ta ? ta.value : mockDrafts[key] || '').trim();
+  const words = answer ? answer.split(/\s+/).length : 0;
+  if (words < 15) { mockAi[key] = { error: 'Speak or type your answer first (at least a few sentences), then ask for feedback.' }; show(); return; }
+
+  const m = ALL_MODULES.find(x => x.id === mid);
+  const q = m.mock[idx];
+  const spoken = mockVoice[key];
+  const prompt = [
+    `Mock interview question (${plainText(q.cat || m.title)}): ${plainText(q.q)}`,
+    '',
+    `Reference model answer: ${plainText(q.ans)}`,
+    '',
+    spoken
+      ? `My answer was spoken aloud and transcribed automatically (about ${fmtSecs(spoken.seconds)} of speaking, ${words} words, roughly ${Math.round(words / Math.max(spoken.seconds / 60, 0.25))} words per minute). Ignore obvious transcription slips and missing punctuation.`
+      : `My answer was typed (${words} words).`,
+    '',
+    `My answer: ${answer}`,
+    '',
+    'Assess my answer the way a hiring manager would. Start your reply with a line in exactly this form: RATING: n/5 (n is a whole number from 1 to 5; 3 = acceptable, 5 = would clearly impress).',
+    'Then give, in markdown: **Verdict** (one sentence), **What worked** (2-3 bullets), **What to improve** (2-3 specific bullets — missing STAR parts, metrics, ownership, relevance),' +
+    (spoken ? ' **Delivery** (length, pace, rambling or filler, based on the figures above),' : '') +
+    ' and **Stronger opening** (rewrite my first two sentences). Be honest and specific. Under 260 words.'
+  ].join('\n');
+
+  mockAi[key] = { loading: true };
+  show();
+  try {
+    const reply = await callClaude(
+      [{ role: 'user', content: prompt }],
+      'You are an experienced hiring manager interviewing candidates for senior QA leadership roles (QA Manager / Test Manager). You give candid, specific, constructive feedback on interview answers.'
+    );
+    const match = /RATING:\s*([1-5])/i.exec(reply);
+    const rating = match ? Number(match[1]) : 0;
+    mockAi[key] = { rating, text: reply.replace(/^.*RATING:.*$/im, '').trim() };
+    if (rating) markMock(mid, idx, rating);   // counts as practised and saves the rating
+  } catch(e) {
+    mockAi[key] = { error: e.message === 'NO_KEY' ? 'Please add your Claude API key in Settings first.' : `Error: ${e.message}` };
+  }
+  show();
 }
 
 function renderMock(m) {
@@ -1104,8 +1341,11 @@ function renderMock(m) {
         <div class="mq-cat">${q.cat}</div>
         ${done ? '<span class="done-chk">✓</span>' : ''}
       </div>
-      <textarea class="ans" id="mock-${m.id}-${i}" placeholder="Type your answer using STAR method: Situation → Task → Action → Result (with metrics)...">${''}</textarea>
+      <textarea class="ans" id="mock-${m.id}-${i}" oninput="mockDrafts['${m.id}:${i}']=this.value" placeholder="Speak or type your answer using STAR method: Situation → Task → Action → Result (with metrics)...">${escHtml(mockDrafts[`${m.id}:${i}`] || '')}</textarea>
+      <div class="rec-status" id="recst-${m.id}-${i}"></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-o btn-sm" id="rec-${m.id}-${i}" onclick="toggleVoice('${m.id}',${i})">🎙 Speak answer</button>
+        <button class="btn btn-o btn-sm" id="mockai-btn-${m.id}-${i}" onclick="analyseMock('${m.id}',${i})">🤖 AI feedback &amp; rating</button>
         <button class="btn btn-o btn-sm" onclick="document.getElementById('ma-${m.id}-${i}').style.display=document.getElementById('ma-${m.id}-${i}').style.display==='none'?'block':'none'">👁 View Model Answer</button>
         ${done ? '' : `<button class="btn btn-p btn-sm" onclick="showStars('${m.id}',${i})">Mark as Practised</button>`}
         ${done ? `<span style="font-size:12px;color:#16a34a;align-self:center">✓ Practised (${done}★)</span>` : ''}
@@ -1114,6 +1354,7 @@ function renderMock(m) {
         <h4>✅ Model Answer</h4>
         <p data-hl="${m.id}:mock:${i}:a">${q.ans}</p>
       </div>
+      <div class="mcq-ai" id="mockai-${m.id}-${i}" style="display:${mockAi[`${m.id}:${i}`] ? 'block' : 'none'}">${mockAiHtml(mockAi[`${m.id}:${i}`])}</div>
       <div id="stars-${m.id}-${i}" class="stars" style="display:${done?'none':'none'}">
         <span>Rate your answer:</span>
         ${[1,2,3,4,5].map(n => `<button class="star" id="star-${m.id}-${i}-${n}" onclick="rateMock('${m.id}',${i},${n})">★</button>`).join('')}
