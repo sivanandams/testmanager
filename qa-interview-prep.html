@@ -1042,6 +1042,15 @@ function resumeQuiz() {
   state.quizIdx = state.quizDone ? 0 : next;
 }
 
+// Clear this module's saved quiz answers and start again from question 1.
+function resetQuiz(mid) {
+  if (!confirm('Reset this quiz? Your saved answers for this module\'s MCQs will be cleared so you can answer them again.')) return;
+  if (progress[mid]) delete progress[mid].mcq;
+  saveProgress();
+  state.quizIdx = 0; state.quizAns = {}; state.quizDone = false;
+  render();
+}
+
 function answerMCQ(mid, idx, ans) {
   state.quizAns[idx] = ans;
   markMCQ(mid, idx, ans);   // saves progress (and syncs to Firebase)
@@ -1049,7 +1058,36 @@ function answerMCQ(mid, idx, ans) {
 }
 
 // ── Ask AI about a quiz question ──
-const mcqAi = {};   // `${mid}:${idx}` → { loading } | { text } | { error }
+// Answers are saved (Firestore: aianswers/{uid}, field `items`; localStorage when not
+// signed in) so the same explanation is never paid for twice. A saved answer stays
+// hidden until asked for, so it can't give the answer away on a retake.
+const mcqAi = {};             // `${mid}_${idx}` → { loading } | { text, savedAt } | { error }
+const mcqAiOpen = new Set();  // answers currently expanded
+let mcqAiDoc = null;
+
+function initMcqAi() {
+  if (db && currentUser) {
+    mcqAiDoc = db.collection('aianswers').doc(currentUser.uid);
+    mcqAiDoc.onSnapshot(snap => {
+      const items = snap.exists ? (snap.data().items || {}) : {};
+      Object.entries(items).forEach(([k, v]) => { if (!mcqAi[k]?.loading) mcqAi[k] = v; });
+      if (appStarted && state.view === 'module' && state.tab === 'mcq') refreshMcqAiBlocks();
+    }, err => console.warn('AI answers listener:', err.message));
+  } else {
+    try { Object.assign(mcqAi, JSON.parse(localStorage.getItem('qaprep_mcq_ai') || '{}')); } catch { /* ignore */ }
+  }
+}
+
+function saveMcqAi(key, answer) {
+  if (mcqAiDoc) {
+    mcqAiDoc.set({ items: { [key]: answer } }, { merge: true })
+      .catch(e => console.warn('AI answer save failed:', e.message));
+  } else {
+    const saved = {};
+    Object.entries(mcqAi).forEach(([k, v]) => { if (v.text) saved[k] = { text: v.text, savedAt: v.savedAt || null }; });
+    localStorage.setItem('qaprep_mcq_ai', JSON.stringify(saved));
+  }
+}
 
 function plainText(html) {
   const d = document.createElement('div');
@@ -1057,31 +1095,50 @@ function plainText(html) {
   return d.textContent;
 }
 
-function mcqAiHtml(a) {
+function mcqAiHtml(a, mid, idx) {
   if (!a) return '';
   if (a.loading) return '<span style="color:#6b7280">🤖 Thinking…</span>';
-  if (a.error)   return `<span style="color:#dc2626">${escHtml(a.error)}</span>`;
-  return md(a.text);
+  const err = a.error ? `<div style="color:#dc2626${a.text ? ';margin-bottom:8px' : ''}">${escHtml(a.error)}</div>` : '';
+  if (!a.text) return err;
+  return err + md(a.text) + `<div style="margin-top:8px;font-size:11px;color:#6b7280">
+    Saved${a.savedAt ? ' ' + new Date(a.savedAt).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}) : ''} — reopening it is free ·
+    <a href="#" style="color:#7c3aed" onclick="askMcqAI('${mid}',${idx},true);return false">↻ Ask again</a></div>`;
+}
+
+function mcqAiInner(mid, idx) {
+  const key = `${mid}_${idx}`;
+  const a = mcqAi[key];
+  const open = mcqAiOpen.has(key);
+  const label = a?.text ? (open ? '🤖 Hide AI answer' : '🤖 Show AI answer') : '🤖 Ask AI';
+  return `<button class="btn btn-o btn-sm" onclick="askMcqAI('${mid}',${idx})">${label}</button>
+    <div class="mcq-ai" style="display:${a && open ? 'block' : 'none'}">${open ? mcqAiHtml(a, mid, idx) : ''}</div>`;
 }
 
 function mcqAiBlock(mid, idx) {
-  const a = mcqAi[`${mid}:${idx}`];
-  return `<div style="margin-top:10px">
-    <button class="btn btn-o btn-sm" onclick="askMcqAI('${mid}',${idx})">🤖 ${a?.text ? 'Ask AI again' : 'Ask AI'}</button>
-    <div class="mcq-ai" id="mcqai-${mid}-${idx}" style="display:${a ? 'block' : 'none'}">${mcqAiHtml(a)}</div>
-  </div>`;
+  return `<div style="margin-top:10px" class="mcq-ai-wrap" id="mcqai-${mid}-${idx}" data-mid="${mid}" data-idx="${idx}">${mcqAiInner(mid, idx)}</div>`;
 }
 
-async function askMcqAI(mid, idx) {
-  const key = `${mid}:${idx}`;
+function refreshMcqAiBlocks() {
+  document.querySelectorAll('.mcq-ai-wrap').forEach(el => { el.innerHTML = mcqAiInner(el.dataset.mid, Number(el.dataset.idx)); });
+}
+
+async function askMcqAI(mid, idx, again) {
+  const key = `${mid}_${idx}`;
   if (mcqAi[key]?.loading) return;
+  const show = () => {
+    const el = document.getElementById(`mcqai-${mid}-${idx}`);
+    if (el) el.innerHTML = mcqAiInner(mid, idx);
+  };
+  // A saved answer is shown or hidden without calling the AI.
+  if (mcqAi[key]?.text && !again) {
+    if (mcqAiOpen.has(key)) mcqAiOpen.delete(key); else mcqAiOpen.add(key);
+    show();
+    return;
+  }
+  mcqAiOpen.add(key);
   const m = ALL_MODULES.find(x => x.id === mid);
   const q = m.mcqs[idx];
   const L = ['A','B','C','D'];
-  const show = () => {
-    const el = document.getElementById(`mcqai-${mid}-${idx}`);
-    if (el) { el.style.display = 'block'; el.innerHTML = mcqAiHtml(mcqAi[key]); }
-  };
   // The prompt is built from the question itself; the known answer is included so the tutor stays accurate.
   const prompt = [
     `I can't work out this multiple-choice question from the module "${m.title}".`,
@@ -1095,6 +1152,7 @@ async function askMcqAI(mid, idx) {
     `Explain it to me: the concept being tested, why ${L[q.ans]} is right, and briefly why each other option is wrong. ` +
     `Finish with one practical example from real QA work. Keep it under 220 words.`
   ].join('\n');
+  const previous = mcqAi[key]?.text ? mcqAi[key] : null;
   mcqAi[key] = { loading: true };
   show();
   try {
@@ -1102,9 +1160,11 @@ async function askMcqAI(mid, idx) {
       [{ role: 'user', content: prompt }],
       'You are a QA interview coach helping a senior QA Manager prepare for interviews. Be clear, accurate and concise. Use short paragraphs or bullet points.'
     );
-    mcqAi[key] = { text };
+    mcqAi[key] = { text, savedAt: new Date().toISOString() };
+    saveMcqAi(key, mcqAi[key]);
   } catch(e) {
-    mcqAi[key] = { error: e.message === 'NO_KEY' ? 'Please add your Claude API key in Settings first.' : `Error: ${e.message}` };
+    // Keep the previously saved answer if asking again failed.
+    mcqAi[key] = { ...(previous || {}), error: e.message === 'NO_KEY' ? 'Please add your Claude API key in Settings first.' : `Error: ${e.message}` };
   }
   show();
 }
@@ -1121,7 +1181,7 @@ function renderMCQ(m) {
       <div style="font-size:18px;font-weight:700;color:#111827;margin-bottom:6px">${pass?'✅ Well done!':'📚 Keep practising'}</div>
       <div style="font-size:14px;color:#6b7280;margin-bottom:20px">${correct} / ${total} correct</div>
       <div style="display:flex;gap:10px;justify-content:center">
-        <button class="btn btn-p" onclick="state.quizIdx=0;state.quizAns={};state.quizDone=false;render()">↺ Retake Quiz</button>
+        <button class="btn btn-p" onclick="resetQuiz('${m.id}')">↺ Reset &amp; Retake Quiz</button>
         <button class="btn btn-o" onclick="switchTab('mock')">Next: Mock Interview →</button>
       </div>
     </div>
@@ -1152,7 +1212,8 @@ function renderMCQ(m) {
   const correct = submitted && sel === q.ans;
   return `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
-      <div class="q-num">Question ${idx+1} of ${m.mcqs.length}</div>
+      <div class="q-num">Question ${idx+1} of ${m.mcqs.length}
+        ${Object.keys(state.quizAns).length ? `<a href="#" style="margin-left:10px;font-weight:600;color:var(--g6)" onclick="resetQuiz('${m.id}');return false">↺ Reset quiz</a>` : ''}</div>
       <div class="pbar-wrap" style="width:180px"><div class="pbar" style="width:${((idx+1)/m.mcqs.length)*100}%"></div></div>
     </div>
     <div class="q-card">
@@ -1974,6 +2035,7 @@ function startApp() {
     if (currentUser) initProgressSync();
   }
   initHighlights();
+  initMcqAi();
   if (currentUser) {
     document.getElementById('nav-signout').style.display = '';
     document.getElementById('nav-user').textContent = 'Sign out';
@@ -2349,7 +2411,7 @@ function renderSettings() {
     <div class="settings-panel">
       <h3>🔥 Firebase Configuration <span style="font-size:11px;background:${db?'#dcfce7':'#fee2e2'};color:${db?'#16a34a':'#dc2626'};padding:2px 7px;border-radius:8px;margin-left:6px">${db ? '● Connected' : '● Not configured'}</span></h3>
       <p style="font-size:12px;color:var(--g6);margin-bottom:10px;line-height:1.6">
-        Firebase handles sign-in and stores your Saved Notes, highlights and progress in Firestore. The config is loaded from Netlify environment variables — nothing is pasted into the browser.
+        Firebase handles sign-in and stores your Saved Notes, highlights, quiz AI answers and progress in Firestore. The config is loaded from Netlify environment variables — nothing is pasted into the browser.
       </p>
       ${fbSource === 'local' || (local && !db) ? `
       <div style="background:var(--g1);border:1px solid var(--g3);border-radius:7px;padding:12px;font-size:12px;color:var(--g7);line-height:1.8;margin-bottom:12px">
