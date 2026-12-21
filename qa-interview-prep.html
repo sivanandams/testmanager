@@ -188,10 +188,6 @@ body.locked #auth-gate{display:flex}
 .auth-card{width:100%;max-width:360px;background:#fff;border-radius:14px;padding:28px;box-shadow:0 20px 50px rgba(0,0,0,.35);text-align:center}
 .auth-card h2{font-size:20px;margin-bottom:6px}
 .auth-card p{font-size:13px;color:var(--g6);margin-bottom:18px;line-height:1.5}
-.auth-card form{display:flex;flex-direction:column;gap:10px}
-.auth-card input{padding:10px 12px;border:1px solid var(--g3);border-radius:7px;font-size:14px;width:100%}
-.auth-card input:focus{outline:2px solid var(--pl);border-color:var(--p)}
-.auth-or{font-size:11px;color:var(--g5);text-transform:uppercase;letter-spacing:.08em}
 #auth-msg{font-size:12px;margin-top:12px;padding:8px 10px;border-radius:6px;background:#fee2e2;color:#dc2626;line-height:1.5;text-align:left}
 #auth-msg:empty{display:none}
 </style>
@@ -201,13 +197,9 @@ body.locked #auth-gate{display:flex}
   <div class="auth-card">
     <h2>🎯 QA Interview Prep</h2>
     <p id="auth-sub">Checking access…</p>
-    <form id="auth-form" onsubmit="return signInWithPassword(event)" hidden>
-      <input type="email" id="auth-email" placeholder="Email" autocomplete="username" required>
-      <input type="password" id="auth-pass" placeholder="Password" autocomplete="current-password" required>
-      <button class="btn btn-p" type="submit" id="auth-submit">Sign in</button>
-      <div class="auth-or">or</div>
-      <button class="btn btn-o" type="button" id="auth-google" onclick="signInWithGoogle()">Continue with Google</button>
-    </form>
+    <div id="auth-form" hidden>
+      <button class="btn btn-p" type="button" id="auth-google" style="width:100%" onclick="signInWithGoogle()">Continue with Google</button>
+    </div>
     <button class="btn btn-o" id="auth-retry" onclick="location.reload()" hidden>Retry</button>
     <div id="auth-msg"></div>
   </div>
@@ -1269,8 +1261,9 @@ async function loadFirebaseConfig() {
     const res  = await fetch('/api/firebase-config', { cache: 'no-store' });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.firebase?.projectId) { fbSource = 'netlify'; return { config: data.firebase }; }
-    error = data.error?.message || `Could not load Firebase config (HTTP ${res.status}).`;
-  } catch(e) { error = 'Could not load Firebase config: ' + e.message; }
+    console.warn('Config load failed: HTTP', res.status);
+    error = GATE_UNAVAILABLE;
+  } catch(e) { console.warn('Config load failed:', e.message); error = GATE_UNAVAILABLE; }
   if (isLocal()) {
     const local = getLocalFirebaseConfig();
     if (local?.projectId) { fbSource = 'local'; return { config: local }; }
@@ -1346,6 +1339,7 @@ function refreshProgressUI() {
 }
 
 // ─── LOGIN GATE ──────────────────────────────────────────────────────────────
+const GATE_UNAVAILABLE = 'The app is unavailable right now. Please try again later.';
 let gateNotice = '';   // message carried across the sign-out that follows a rejected login
 
 function showGate(mode, message) {
@@ -1353,39 +1347,24 @@ function showGate(mode, message) {
   document.getElementById('auth-form').hidden  = mode !== 'login';
   document.getElementById('auth-retry').hidden = mode !== 'error';
   document.getElementById('auth-sub').textContent =
-    mode === 'login' ? 'Sign in to continue.' : mode === 'error' ? 'The app is locked.' : 'Checking access…';
+    mode === 'login' ? 'Sign in with your Google account to continue.' : mode === 'error' ? 'The app is locked.' : 'Checking access…';
   document.getElementById('auth-msg').textContent = message || '';
-  const btn = document.getElementById('auth-submit');
-  btn.disabled = false; btn.textContent = 'Sign in';
 }
 
+// Messages shown on the login screen stay generic on purpose: they never reveal
+// how the app is set up or whether an account exists. Details go to the console.
 function authErrorText(e) {
+  console.warn('Sign-in error:', e.code || e.message);
   switch (e.code) {
-    case 'auth/invalid-credential':
-    case 'auth/invalid-login-credentials':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-    case 'auth/invalid-email':        return 'Incorrect email or password.';
-    case 'auth/too-many-requests':    return 'Too many attempts. Try again in a few minutes.';
-    case 'auth/operation-not-allowed':return 'This sign-in method is not enabled in Firebase → Authentication → Sign-in method.';
-    case 'auth/unauthorized-domain':  return 'This site is not an authorised domain. Add it in Firebase → Authentication → Settings → Authorised domains.';
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request': return '';
-    case 'auth/network-request-failed':  return 'Network error. Check your connection and try again.';
-    default: return e.message || 'Sign-in failed.';
+    case 'auth/too-many-requests':       return 'Too many attempts. Please wait a few minutes and try again.';
+    case 'auth/network-request-failed':  return 'No connection. Check your internet and try again.';
+    case 'auth/operation-not-allowed':
+    case 'auth/unauthorized-domain':
+    case 'auth/popup-blocked':           return 'Sign-in isn\'t available right now. Please try again later.';
+    default:                             return 'Sign-in failed. Please try again.';
   }
-}
-
-function signInWithPassword(ev) {
-  ev.preventDefault();
-  const btn = document.getElementById('auth-submit');
-  btn.disabled = true; btn.textContent = 'Signing in…';
-  document.getElementById('auth-msg').textContent = '';
-  auth.signInWithEmailAndPassword(
-    document.getElementById('auth-email').value.trim(),
-    document.getElementById('auth-pass').value
-  ).catch(e => showGate('login', authErrorText(e)));
-  return false;
 }
 
 function signInWithGoogle() {
@@ -1408,13 +1387,13 @@ async function checkAllowed(user) {
       headers: { Authorization: 'Bearer ' + await user.getIdToken() }
     });
   } catch(e) {
-    return isLocal() ? { ok: true } : { ok: false, retry: true, message: 'Could not verify access: ' + e.message };
+    console.warn('Access check failed:', e.message);
+    return isLocal() ? { ok: true } : { ok: false, retry: true, message: 'Couldn\'t sign you in right now. Check your connection and try again.' };
   }
   if (res.ok) return { ok: true };
   if (isLocal() && fbSource === 'local') return { ok: true };  // plain local server — no Netlify functions
-  const data = await res.json().catch(() => ({}));
-  const message = data.error?.message || `Could not verify access (HTTP ${res.status}).`;
-  return { ok: false, retry: res.status !== 403 && res.status !== 401, message };
+  console.warn('Access check failed: HTTP', res.status);
+  return { ok: false, retry: res.status !== 403 && res.status !== 401, message: GATE_UNAVAILABLE };
 }
 
 async function onAuthChange(user) {
@@ -1428,7 +1407,7 @@ async function onAuthChange(user) {
   const check = await checkAllowed(user);
   if (!check.ok) {
     if (check.retry) { showGate('error', check.message); return; }
-    gateNotice = `${user.email || 'This account'} is not authorised to use this app.`;
+    gateNotice = 'This account doesn\'t have access.';
     await auth.signOut();
     return;
   }
@@ -1474,7 +1453,7 @@ async function boot() {
     auth.onAuthStateChanged(onAuthChange);
   } catch(e) {
     console.error('Firebase init failed:', e.message);
-    showGate('error', 'Firebase init failed: ' + e.message);
+    showGate('error', GATE_UNAVAILABLE);
   }
 }
 

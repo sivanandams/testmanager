@@ -10,7 +10,9 @@ exports.handler = async (event) => {
 
   const firebase = getFirebaseConfig();
   if (!firebase) {
-    return json(503, { error: { message: 'Firebase config is not set. Add FIREBASE_API_KEY, FIREBASE_AUTH_DOMAIN, FIREBASE_PROJECT_ID, FIREBASE_STORAGE_BUCKET, FIREBASE_MESSAGING_SENDER_ID and FIREBASE_APP_ID (or FIREBASE_CONFIG as JSON) in Netlify → Site configuration → Environment variables, then redeploy.' } });
+    // Details stay in the function log; the browser only learns that it failed.
+    console.error('Firebase config env vars are not set (FIREBASE_API_KEY, FIREBASE_PROJECT_ID, … or FIREBASE_CONFIG).');
+    return json(503, { error: { message: 'Service unavailable.' } });
   }
   return json(200, { firebase });
 };

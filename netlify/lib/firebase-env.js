@@ -42,8 +42,11 @@ function getFirebaseConfig() {
 async function verifyUser(event) {
   const allowed = (process.env.ALLOWED_EMAIL || '').trim().toLowerCase();
   const config  = getFirebaseConfig();
-  if (!config)  return { ok: false, status: 503, message: 'Firebase config is not set in Netlify environment variables.' };
-  if (!allowed) return { ok: false, status: 503, message: 'ALLOWED_EMAIL is not set in Netlify environment variables.' };
+  // Setup problems are written to the function log only — never sent to the browser.
+  if (!config || !allowed) {
+    console.error(!config ? 'Firebase config env vars are not set.' : 'ALLOWED_EMAIL env var is not set.');
+    return { ok: false, status: 503, message: 'Service unavailable.' };
+  }
 
   const headers = event.headers || {};
   const match = /^Bearer\s+(.+)$/i.exec(headers.authorization || headers.Authorization || '');
@@ -64,13 +67,14 @@ async function verifyUser(event) {
       }
     );
   } catch (err) {
-    return { ok: false, status: 502, message: 'Could not reach Firebase to verify the session.' };
+    console.error('Session lookup failed:', err.message);
+    return { ok: false, status: 502, message: 'Service unavailable.' };
   }
-  if (!res.ok) return { ok: false, status: 401, message: 'Session is invalid or has expired. Sign in again.' };
+  if (!res.ok) return { ok: false, status: 401, message: 'Please sign in again.' };
 
   const data  = await res.json().catch(() => ({}));
   const email = ((data.users && data.users[0] && data.users[0].email) || '').toLowerCase();
-  if (!email || email !== allowed) return { ok: false, status: 403, message: 'This account is not authorised to use this app.' };
+  if (!email || email !== allowed) return { ok: false, status: 403, message: 'Access denied.' };
   return { ok: true, email };
 }
 
