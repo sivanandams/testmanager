@@ -181,6 +181,22 @@ textarea.ans:focus{outline:none;border-color:var(--p)}
 .notes-empty{text-align:center;padding:60px 20px;color:#9ca3af}
 .notes-empty p{font-size:14px;margin-top:8px}
 .notes-count{font-size:10px;background:rgba(167,139,250,.25);color:#a78bfa;padding:2px 6px;border-radius:8px;flex-shrink:0}
+/* Highlights */
+mark.hl{color:#111827;border-radius:2px;cursor:pointer;padding:1px 0}
+.hl-y{background:#fef08a}.hl-g{background:#bbf7d0}.hl-b{background:#bfdbfe}.hl-p{background:#fbcfe8}
+mark.hl.hl-flash{outline:2px solid var(--p);outline-offset:2px}
+#hl-pop{position:fixed;z-index:900;display:none;align-items:center;gap:8px;padding:7px 10px;background:#111827;border-radius:20px;box-shadow:0 6px 20px rgba(0,0,0,.3)}
+#hl-pop span{font-size:11px;color:#d1d5db;font-weight:600}
+#hl-pop button{border:none;cursor:pointer}
+#hl-pop .hl-dot{width:22px;height:22px;border-radius:50%;border:2px solid rgba(255,255,255,.7)}
+#hl-pop .hl-dot:hover{transform:scale(1.15)}
+#hl-pop .hl-rm{font-size:11px;font-weight:600;color:#fca5a5;background:transparent;padding:2px 4px}
+.hl-item{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:7px;margin-bottom:8px;font-size:13px;line-height:1.6;color:#111827}
+.hl-item .hl-text{flex:1;white-space:pre-wrap;word-break:break-word}
+.hl-item .hl-meta{display:flex;gap:6px;align-items:center;flex-shrink:0}
+.hl-item .hl-date{font-size:10px;color:#6b7280}
+.hl-item button{font-size:10px;padding:2px 8px;border-radius:8px;border:none;cursor:pointer;font-weight:600;background:rgba(255,255,255,.75);color:#374151}
+
 /* Login gate */
 body.locked .layout{display:none}
 #auth-gate{position:fixed;inset:0;z-index:1000;display:none;align-items:center;justify-content:center;padding:20px;background:linear-gradient(135deg,#0f172a,#1e3a8a)}
@@ -232,6 +248,10 @@ body.locked #auth-gate{display:flex}
     <span class="ico">📌</span><span class="ttl">Saved Notes</span>
     <span class="notes-count" id="notes-count">0</span>
   </button>
+  <button class="nav-btn" onclick="navigate('highlights')" id="nav-highlights">
+    <span class="ico">🖍</span><span class="ttl">Highlights</span>
+    <span class="notes-count" id="hl-count">0</span>
+  </button>
   <div id="nav-learn-topics"></div>
   <div class="nav-lbl">Interview Modules</div>
   <div id="nav-modules"></div>
@@ -248,6 +268,7 @@ body.locked #auth-gate{display:flex}
 <div class="main">
   <div id="view"></div>
 </div>
+<div id="hl-pop"></div>
 </div>
 <script>
 const MODULES=[
@@ -853,6 +874,7 @@ function navigate(view, mid) {
   else if (view === 'learnhub') document.getElementById('nav-learnhub')?.classList.add('active');
   else if (view === 'learntopic') document.getElementById('nav-learn-' + mid)?.classList.add('active');
   else if (view === 'notes')     document.getElementById('nav-notes')?.classList.add('active');
+  else if (view === 'highlights') document.getElementById('nav-highlights')?.classList.add('active');
   else if (view === 'settings')  document.getElementById('nav-settings')?.classList.add('active');
   else document.getElementById('nav-' + mid)?.classList.add('active');
   render();
@@ -907,7 +929,10 @@ function render() {
   else if (state.view === 'learnhub')  v.innerHTML = renderLearnHub();
   else if (state.view === 'learntopic') v.innerHTML = renderLearnTopic(LEARN_TOPICS.find(x => x.id === state.mid));
   else if (state.view === 'notes')     { v.innerHTML = renderNotes(); loadNotesView(); }
+  else if (state.view === 'highlights') v.innerHTML = renderHighlights();
   else if (state.view === 'settings')  v.innerHTML = renderSettings();
+  applyHighlights(v);
+  hideHlPop();
   updateSidebar();
 }
 
@@ -991,7 +1016,7 @@ function renderModule(m) {
 function renderTopics(m) {
   return `<div class="card">
     <div class="card-title">📖 Key Topics to Master</div>
-    <div class="topic-grid">${m.topics.map(t => `<div class="topic-item">${t}</div>`).join('')}</div>
+    <div class="topic-grid">${m.topics.map((t,i) => `<div class="topic-item" data-hl="${m.id}:topic:${i}">${t}</div>`).join('')}</div>
   </div>
   <div class="card" style="background:#eff6ff;border-color:#bfdbfe">
     <div class="card-title">💡 Why This Module Matters for Your Role</div>
@@ -1075,7 +1100,7 @@ function renderMock(m) {
     return `<div class="mq-card">
       <div class="mq-hd">
         <div class="mq-num">${i+1}</div>
-        <div class="mq-txt">${q.q}</div>
+        <div class="mq-txt" data-hl="${m.id}:mock:${i}:q">${q.q}</div>
         <div class="mq-cat">${q.cat}</div>
         ${done ? '<span class="done-chk">✓</span>' : ''}
       </div>
@@ -1087,7 +1112,7 @@ function renderMock(m) {
       </div>
       <div id="ma-${m.id}-${i}" class="model-ans" style="display:none">
         <h4>✅ Model Answer</h4>
-        <p>${q.ans}</p>
+        <p data-hl="${m.id}:mock:${i}:a">${q.ans}</p>
       </div>
       <div id="stars-${m.id}-${i}" class="stars" style="display:${done?'none':'none'}">
         <span>Rate your answer:</span>
@@ -1113,15 +1138,15 @@ function renderScenario(m) {
     const done = (p.sc || {})[i];
     return `<div class="card">
       <div class="card-title">🔍 ${s.title}</div>
-      <div class="sc-box"><strong>Scenario:</strong> ${s.setup}</div>
+      <div class="sc-box" data-hl="${m.id}:sc:${i}:setup"><strong>Scenario:</strong> ${s.setup}</div>
       <div style="font-size:13px;font-weight:600;color:#374151;margin-bottom:8px">✅ What Your Answer Should Cover:</div>
-      <ul class="crit-list">${s.criteria.map(c => `<li>${c}</li>`).join('')}</ul>
+      <ul class="crit-list">${s.criteria.map((c,j) => `<li data-hl="${m.id}:sc:${i}:c${j}">${c}</li>`).join('')}</ul>
       <textarea class="ans" style="margin-top:14px" placeholder="Write your approach here..."></textarea>
       <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
         <button class="btn btn-o btn-sm" onclick="document.getElementById('ideal-${m.id}-${i}').style.display=document.getElementById('ideal-${m.id}-${i}').style.display==='none'?'block':'none'">💡 Reveal Ideal Approach</button>
         ${done ? '<span style="font-size:12px;color:#16a34a;align-self:center">✓ Completed</span>' : `<button class="btn btn-s btn-sm" onclick="markScenario('${m.id}',${i});render()">Mark Complete ✓</button>`}
       </div>
-      <div id="ideal-${m.id}-${i}" class="ideal-box">${s.ideal}</div>
+      <div id="ideal-${m.id}-${i}" class="ideal-box" data-hl="${m.id}:sc:${i}:ideal">${s.ideal}</div>
     </div>`;
   }).join('');
 }
@@ -1133,16 +1158,16 @@ function renderCode(m) {
     const done = (p.code || {})[i];
     return `<div class="card">
       <div class="card-title">💻 ${c.title} ${done?'<span style="color:#16a34a;font-size:13px">✓ Done</span>':''}</div>
-      <p style="font-size:13px;color:#374151;margin-bottom:12px;line-height:1.5">${c.desc}</p>
+      <p style="font-size:13px;color:#374151;margin-bottom:12px;line-height:1.5" data-hl="${m.id}:code:${i}:desc">${c.desc}</p>
       <div class="acc-hd" onclick="toggleAcc('hints-${m.id}-${i}')">💡 Hints <span>▾</span></div>
       <div class="acc-body" id="hints-${m.id}-${i}">
-        ${c.hints.map(h => `<div class="hint-box">→ ${h}</div>`).join('')}
+        ${c.hints.map((h,j) => `<div class="hint-box" data-hl="${m.id}:code:${i}:h${j}">→ ${h}</div>`).join('')}
       </div>
       <textarea class="ans" style="min-height:180px;font-family:Courier New,monospace;font-size:12px" placeholder="Write your solution here..."></textarea>
       <div class="acc-hd" onclick="toggleAcc('sol-${m.id}-${i}')">✅ View Solution & Explanation <span>▾</span></div>
       <div class="acc-body" id="sol-${m.id}-${i}">
-        <div class="code-block">${escHtml(c.solution)}</div>
-        <div style="font-size:13px;color:#374151;margin-top:10px;line-height:1.5;background:#f0fdf4;padding:12px;border-radius:6px;border-left:4px solid #16a34a"><strong>Key Patterns:</strong> ${c.expl}</div>
+        <div class="code-block" data-hl="${m.id}:code:${i}:sol">${escHtml(c.solution)}</div>
+        <div style="font-size:13px;color:#374151;margin-top:10px;line-height:1.5;background:#f0fdf4;padding:12px;border-radius:6px;border-left:4px solid #16a34a" data-hl="${m.id}:code:${i}:expl"><strong>Key Patterns:</strong> ${c.expl}</div>
       </div>
       ${done ? '' : `<button class="btn btn-s btn-sm" style="margin-top:10px" onclick="markCode('${m.id}',${i});render()">Mark as Reviewed ✓</button>`}
     </div>`;
@@ -1338,6 +1363,286 @@ function refreshProgressUI() {
   if (state.view === 'dashboard') render();
 }
 
+// ─── HIGHLIGHTS ──────────────────────────────────────────────────────────────
+// Select text in any reading content to highlight it, like marking a book.
+// Each highlight is stored as { key, start, end, text, color, label, nav, createdAt }:
+// `key` is the data-hl id of the block it sits in, start/end are character offsets
+// in that block's text. Saved in Firestore at highlights/{uid} (field `items`);
+// in local development without sign-in they are kept in localStorage instead.
+const HL_COLORS = { y: '#fef08a', g: '#bbf7d0', b: '#bfdbfe', p: '#fbcfe8' };
+let highlights = {};
+let highlightsDoc = null;
+let hlPending = null;      // what the popup will act on
+let hlSelTimer = null;
+
+function initHighlights() {
+  if (db && currentUser) {
+    highlightsDoc = db.collection('highlights').doc(currentUser.uid);
+    highlightsDoc.onSnapshot(
+      snap => { highlights = snap.exists ? (snap.data().items || {}) : {}; refreshHighlights(); },
+      err  => console.warn('Highlights listener:', err.message)
+    );
+  } else {
+    try { highlights = JSON.parse(localStorage.getItem('qaprep_highlights') || '{}'); } catch { highlights = {}; }
+  }
+  const pop = document.getElementById('hl-pop');
+  pop.addEventListener('mousedown', e => e.preventDefault());   // keep the text selection alive
+  pop.addEventListener('click', onHlPopClick);
+  document.addEventListener('selectionchange', () => {
+    clearTimeout(hlSelTimer);
+    hlSelTimer = setTimeout(onSelectionSettled, 200);
+  });
+  document.getElementById('view').addEventListener('click', e => {
+    const mark = e.target.closest('mark.hl');
+    if (!mark || !window.getSelection().isCollapsed) return;
+    showHlPop({ mode: 'edit', id: mark.dataset.hid }, mark.getBoundingClientRect());
+  });
+  document.addEventListener('mousedown', e => {
+    if (hlPending?.mode === 'edit' && !e.target.closest('#hl-pop') && !e.target.closest('mark.hl')) hideHlPop();
+  });
+  window.addEventListener('scroll', hideHlPop, true);
+}
+
+function saveHighlightChanges(upserts, removals) {
+  upserts.forEach(h => { highlights[h.id] = h; });
+  removals.forEach(id => { delete highlights[id]; });
+  if (highlightsDoc) {
+    const items = {};
+    upserts.forEach(h => { items[h.id] = h; });
+    removals.forEach(id => { items[id] = firebase.firestore.FieldValue.delete(); });
+    highlightsDoc.set({ items }, { merge: true }).catch(e => {
+      console.warn('Highlight save failed:', e.message);
+      alert('Could not save your highlight. Please try again.');
+    });
+  } else {
+    localStorage.setItem('qaprep_highlights', JSON.stringify(highlights));
+  }
+  refreshHighlights();
+}
+
+function removeHighlightsWhere(test) {
+  const ids = Object.values(highlights).filter(test).map(h => h.id);
+  if (ids.length) saveHighlightChanges([], ids);
+}
+
+// Wrap characters [start, end) of el's text in <mark> elements.
+function wrapHighlight(el, start, end, h) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const parts = [];
+  let pos = 0, node;
+  while ((node = walker.nextNode())) {
+    const ns = pos, ne = pos + node.nodeValue.length;
+    pos = ne;
+    if (ne <= start) continue;
+    if (ns >= end) break;
+    parts.push([node, Math.max(start, ns) - ns, Math.min(end, ne) - ns]);
+  }
+  for (const [n, s, e] of parts) {
+    if (!n.nodeValue.slice(s, e).trim()) continue;   // skip whitespace between blocks
+    let t = n;
+    if (s > 0) t = t.splitText(s);
+    if (e - s < t.nodeValue.length) t.splitText(e - s);
+    const mark = document.createElement('mark');
+    mark.className = 'hl hl-' + (HL_COLORS[h.color] ? h.color : 'y');
+    mark.dataset.hid = h.id;
+    t.parentNode.insertBefore(mark, t);
+    mark.appendChild(t);
+  }
+}
+
+function applyHighlights(root) {
+  if (!root) return;
+  const byKey = {};
+  Object.values(highlights).forEach(h => { (byKey[h.key] = byKey[h.key] || []).push(h); });
+  root.querySelectorAll('[data-hl]').forEach(el => {
+    const list = byKey[el.dataset.hl];
+    if (!list) return;
+    const full = el.textContent;
+    list.forEach(h => {
+      let start = h.start, end = h.end;
+      if (full.slice(start, end) !== h.text) {       // content changed — find the text again
+        start = full.indexOf(h.text);
+        if (start < 0) return;
+        end = start + h.text.length;
+      }
+      wrapHighlight(el, start, end, h);
+    });
+  });
+}
+
+function refreshHighlights() {
+  const count = document.getElementById('hl-count');
+  if (count) count.textContent = Object.keys(highlights).length;
+  const view = document.getElementById('view');
+  if (!appStarted || !view) return;
+  if (state.view === 'highlights') { view.innerHTML = renderHighlights(); return; }
+  view.querySelectorAll('mark.hl').forEach(m => {
+    const parent = m.parentNode;
+    while (m.firstChild) parent.insertBefore(m.firstChild, m);
+    parent.removeChild(m);
+    parent.normalize();
+  });
+  applyHighlights(view);
+}
+
+// Where the reader is right now — stored with the highlight so it can be reopened.
+function currentHlSource() {
+  if (state.view === 'module') {
+    const m = ALL_MODULES.find(x => x.id === state.mid);
+    const tabs = { topics: 'Topics', mock: 'Mock Interview', scenario: 'Scenarios', code: 'Code' };
+    return { label: `${m.icon} ${m.title} — ${tabs[state.tab] || state.tab}`, nav: { view: 'module', mid: m.id, tab: state.tab } };
+  }
+  if (state.view === 'learntopic') {
+    const t = LEARN_TOPICS.find(x => x.id === state.mid);
+    return { label: `${t.icon} ${t.title}`, nav: { view: 'learntopic', mid: t.id } };
+  }
+  if (state.view === 'notes') return { label: '📌 Saved Notes', nav: { view: 'notes' } };
+  return { label: 'Other', nav: { view: state.view } };
+}
+
+// The parts of the current text selection that fall inside highlightable blocks.
+function selectionTargets() {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+  const range = sel.getRangeAt(0);
+  const targets = [];
+  document.getElementById('view').querySelectorAll('[data-hl]').forEach(el => {
+    if (!range.intersectsNode(el) || el.getClientRects().length === 0) return;
+    const full = el.textContent;
+    const offsetOf = (node, off) => {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      r.setEnd(node, off);
+      return r.toString().length;
+    };
+    let s = el.contains(range.startContainer) ? offsetOf(range.startContainer, range.startOffset) : 0;
+    let e = el.contains(range.endContainer)   ? offsetOf(range.endContainer, range.endOffset)     : full.length;
+    while (s < e && /\s/.test(full[s])) s++;
+    while (e > s && /\s/.test(full[e - 1])) e--;
+    if (e > s) targets.push({ key: el.dataset.hl, start: s, end: e, full });
+  });
+  return targets.length ? { targets, rect: range.getBoundingClientRect() } : null;
+}
+
+function onSelectionSettled() {
+  const found = selectionTargets();
+  if (found) showHlPop({ mode: 'new', targets: found.targets }, found.rect);
+  else if (hlPending?.mode === 'new') hideHlPop();
+}
+
+function showHlPop(pending, rect) {
+  hlPending = pending;
+  const pop = document.getElementById('hl-pop');
+  pop.innerHTML =
+    `<span>${pending.mode === 'new' ? '🖍 Highlight' : 'Colour'}</span>` +
+    Object.entries(HL_COLORS).map(([c, hex]) => `<button class="hl-dot" data-color="${c}" style="background:${hex}" title="Highlight"></button>`).join('') +
+    (pending.mode === 'edit' ? `<button class="hl-rm" data-remove="1">✕ Remove</button>` : '');
+  pop.style.display = 'flex';
+  const w = pop.offsetWidth, h = pop.offsetHeight;
+  // On touch screens the system menu sits above the selection, so go below it.
+  const below = matchMedia('(pointer:coarse)').matches || rect.top - h - 10 < 8;
+  const top  = below ? Math.min(rect.bottom + 10, innerHeight - h - 8) : rect.top - h - 10;
+  const left = Math.max(8, Math.min(rect.left + rect.width / 2 - w / 2, innerWidth - w - 8));
+  pop.style.top = top + 'px';
+  pop.style.left = left + 'px';
+}
+
+function hideHlPop() {
+  hlPending = null;
+  const pop = document.getElementById('hl-pop');
+  if (pop) pop.style.display = 'none';
+}
+
+function onHlPopClick(e) {
+  const btn = e.target.closest('button');
+  const pending = hlPending;
+  if (!btn || !pending) return;
+  hideHlPop();
+  if (pending.mode === 'edit') {
+    const h = highlights[pending.id];
+    if (!h) return;
+    if (btn.dataset.remove) saveHighlightChanges([], [h.id]);
+    else saveHighlightChanges([{ ...h, color: btn.dataset.color }], []);
+    return;
+  }
+  // New highlight: one per block touched; anything it overlaps is merged into it.
+  const src = currentHlSource();
+  const upserts = [], removals = [];
+  pending.targets.forEach((t, i) => {
+    let { start, end } = t;
+    Object.values(highlights).forEach(h => {
+      if (h.key !== t.key || h.start > end || h.end < start) return;
+      start = Math.min(start, h.start);
+      end   = Math.max(end, h.end);
+      removals.push(h.id);
+    });
+    upserts.push({
+      id: 'h' + Date.now().toString(36) + i + Math.random().toString(36).slice(2, 6),
+      key: t.key, start, end, text: t.full.slice(start, end),
+      color: btn.dataset.color, label: src.label, nav: src.nav,
+      createdAt: new Date().toISOString()
+    });
+  });
+  window.getSelection().removeAllRanges();
+  saveHighlightChanges(upserts, removals);
+}
+
+function renderHighlights() {
+  const all = Object.values(highlights).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  const groups = [];
+  all.forEach(h => {
+    let g = groups.find(x => x.label === h.label);
+    if (!g) groups.push(g = { label: h.label, items: [] });
+    g.items.push(h);
+  });
+  return `
+  <div class="pg-head">
+    <div class="ico">🖍</div>
+    <div><h1>Highlights</h1><p>Everything you have marked while reading, ready to review</p></div>
+    <div style="margin-left:auto;font-size:12px;color:#6b7280">${all.length} highlight${all.length === 1 ? '' : 's'}</div>
+  </div>
+  <div class="content">
+    ${all.length ? groups.map(g => `
+      <div class="card">
+        <div class="card-title">${escHtml(g.label || 'Other')}</div>
+        ${g.items.map(h => `
+          <div class="hl-item" style="background:${HL_COLORS[h.color] || HL_COLORS.y}">
+            <div class="hl-text">${escHtml(h.text || '')}</div>
+            <div class="hl-meta">
+              <span class="hl-date">${h.createdAt ? new Date(h.createdAt).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}) : ''}</span>
+              <button onclick="openHighlight('${h.id}')">Open</button>
+              <button onclick="saveHighlightChanges([], ['${h.id}'])">✕</button>
+            </div>
+          </div>`).join('')}
+      </div>`).join('') : `
+      <div class="notes-empty">🖍<p>No highlights yet.</p>
+        <p style="font-size:12px;margin-top:6px">Select any text while reading a topic, module or saved note, then pick a colour. Click a highlight to change its colour or remove it.</p>
+      </div>`}
+  </div>`;
+}
+
+// Jump back to where a highlight was made and scroll it into view.
+function openHighlight(id) {
+  const h = highlights[id];
+  if (!h?.nav) return;
+  navigate(h.nav.view, h.nav.mid);
+  if (h.nav.tab) { state.tab = h.nav.tab; render(); }
+  let tries = 0;
+  const find = () => {
+    const mark = document.querySelector(`#view mark.hl[data-hid="${id}"]`);
+    if (!mark) { if (++tries < 15) setTimeout(find, 300); return; }   // saved notes load asynchronously
+    for (let a = mark.parentElement; a && a.id !== 'view'; a = a.parentElement) {
+      if (getComputedStyle(a).display === 'none') a.style.display = 'block';   // open a collapsed answer
+    }
+    mark.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    document.querySelectorAll(`#view mark.hl[data-hid="${id}"]`).forEach(m => {
+      m.classList.add('hl-flash');
+      setTimeout(() => m.classList.remove('hl-flash'), 2000);
+    });
+  };
+  find();
+}
+
 // ─── LOGIN GATE ──────────────────────────────────────────────────────────────
 const GATE_UNAVAILABLE = 'The app is unavailable right now. Please try again later.';
 let gateNotice = '';   // message carried across the sign-out that follows a rejected login
@@ -1427,6 +1732,7 @@ function startApp() {
     );
     if (currentUser) initProgressSync();
   }
+  initHighlights();
   if (currentUser) {
     document.getElementById('nav-signout').style.display = '';
     document.getElementById('nav-user').textContent = 'Sign out';
@@ -1492,6 +1798,7 @@ async function deleteNote(id) {
   if (!db || !confirm('Delete this note?')) return;
   try {
     await db.collection('notes').doc(id).delete();
+    removeHighlightsWhere(h => h.key === 'saved:' + id);
     loadNotesView();
   } catch(e) { alert(`Delete failed: ${e.message}`); }
 }
@@ -1502,6 +1809,7 @@ async function clearAllNotes() {
   const batch = db.batch();
   snap.docs.forEach(d => batch.delete(d.ref));
   await batch.commit();
+  removeHighlightsWhere(h => h.key.startsWith('saved:'));
   loadNotesView();
 }
 
@@ -1548,8 +1856,9 @@ async function loadNotesView() {
           <span class="saved-note-date">${new Date(n.savedAt).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})}</span>
           <button onclick="deleteNote('${n.id}')" style="font-size:10px;padding:2px 8px;border-radius:8px;background:#fee2e2;color:#dc2626;border:none;cursor:pointer;font-weight:600;flex-shrink:0">Delete</button>
         </div>
-        <div class="saved-note-body">${md(n.response||'')}</div>
+        <div class="saved-note-body" data-hl="saved:${n.id}">${md(n.response||'')}</div>
       </div>`).join('');
+    applyHighlights(el);
   } catch(e) {
     el.innerHTML = `<div style="color:#dc2626;padding:20px;background:#fee2e2;border-radius:8px">Error loading notes: ${escHtml(e.message)}</div>`;
   }
@@ -1646,10 +1955,10 @@ function renderLearnTopic(t) {
   </div>
   <div class="content">
     <div class="card-title" style="font-size:15px;font-weight:700;color:#111827;margin-bottom:10px">📖 Core Concepts</div>
-    ${t.notes.map(n => `
+    ${t.notes.map((n,i) => `
       <div class="note-card">
-        <div class="note-h">${n.h}</div>
-        <div class="note-b">${n.b}</div>
+        <div class="note-h" data-hl="${t.id}:note:${i}:h">${n.h}</div>
+        <div class="note-b" data-hl="${t.id}:note:${i}:b">${n.b}</div>
       </div>`).join('')}
 
     <div class="ai-panel" style="margin-top:20px">
@@ -1799,7 +2108,7 @@ function renderSettings() {
     <div class="settings-panel">
       <h3>🔥 Firebase Configuration <span style="font-size:11px;background:${db?'#dcfce7':'#fee2e2'};color:${db?'#16a34a':'#dc2626'};padding:2px 7px;border-radius:8px;margin-left:6px">${db ? '● Connected' : '● Not configured'}</span></h3>
       <p style="font-size:12px;color:var(--g6);margin-bottom:10px;line-height:1.6">
-        Firebase handles sign-in and stores your Saved Notes and your progress in Firestore. The config is loaded from Netlify environment variables — nothing is pasted into the browser.
+        Firebase handles sign-in and stores your Saved Notes, highlights and progress in Firestore. The config is loaded from Netlify environment variables — nothing is pasted into the browser.
       </p>
       ${fbSource === 'local' || (local && !db) ? `
       <div style="background:var(--g1);border:1px solid var(--g3);border-radius:7px;padding:12px;font-size:12px;color:var(--g7);line-height:1.8;margin-bottom:12px">
