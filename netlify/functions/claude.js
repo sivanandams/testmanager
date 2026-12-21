@@ -1,12 +1,14 @@
 // Netlify serverless function — proxies requests to the Anthropic API.
 // The API key is stored as the environment variable CLAUDE_API_KEY in the
 // Netlify dashboard (Site → Environment variables) and never exposed to
-// the browser.
+// the browser. Only the signed-in, allowed Firebase user can call it.
+
+const { verifyUser } = require('../lib/firebase-env');
 
 exports.handler = async (event) => {
   const CORS = {
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Content-Type': 'application/json',
   };
 
@@ -16,6 +18,11 @@ exports.handler = async (event) => {
 
   if (event.httpMethod !== 'POST') {
     return { statusCode: 405, headers: CORS, body: JSON.stringify({ error: { message: 'Method not allowed' } }) };
+  }
+
+  const user = await verifyUser(event);
+  if (!user.ok) {
+    return { statusCode: user.status, headers: CORS, body: JSON.stringify({ error: { message: user.message } }) };
   }
 
   const apiKey = process.env.CLAUDE_API_KEY;

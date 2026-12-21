@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>QA Interview Prep — Sivanandam S.</title>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
 <style>
 :root{--p:#2563eb;--pl:#dbeafe;--s:#16a34a;--sl:#dcfce7;--w:#d97706;--wl:#fef3c7;--d:#dc2626;--dl:#fee2e2;--g1:#f9fafb;--g2:#f3f4f6;--g3:#e5e7eb;--g4:#d1d5db;--g5:#9ca3af;--g6:#6b7280;--g7:#374151;--g8:#1f2937;--g9:#111827;--sw:240px}
@@ -180,9 +181,37 @@ textarea.ans:focus{outline:none;border-color:var(--p)}
 .notes-empty{text-align:center;padding:60px 20px;color:#9ca3af}
 .notes-empty p{font-size:14px;margin-top:8px}
 .notes-count{font-size:10px;background:rgba(167,139,250,.25);color:#a78bfa;padding:2px 6px;border-radius:8px;flex-shrink:0}
+/* Login gate */
+body.locked .layout{display:none}
+#auth-gate{position:fixed;inset:0;z-index:1000;display:none;align-items:center;justify-content:center;padding:20px;background:linear-gradient(135deg,#0f172a,#1e3a8a)}
+body.locked #auth-gate{display:flex}
+.auth-card{width:100%;max-width:360px;background:#fff;border-radius:14px;padding:28px;box-shadow:0 20px 50px rgba(0,0,0,.35);text-align:center}
+.auth-card h2{font-size:20px;margin-bottom:6px}
+.auth-card p{font-size:13px;color:var(--g6);margin-bottom:18px;line-height:1.5}
+.auth-card form{display:flex;flex-direction:column;gap:10px}
+.auth-card input{padding:10px 12px;border:1px solid var(--g3);border-radius:7px;font-size:14px;width:100%}
+.auth-card input:focus{outline:2px solid var(--pl);border-color:var(--p)}
+.auth-or{font-size:11px;color:var(--g5);text-transform:uppercase;letter-spacing:.08em}
+#auth-msg{font-size:12px;margin-top:12px;padding:8px 10px;border-radius:6px;background:#fee2e2;color:#dc2626;line-height:1.5;text-align:left}
+#auth-msg:empty{display:none}
 </style>
 </head>
-<body>
+<body class="locked">
+<div id="auth-gate">
+  <div class="auth-card">
+    <h2>🎯 QA Interview Prep</h2>
+    <p id="auth-sub">Checking access…</p>
+    <form id="auth-form" onsubmit="return signInWithPassword(event)" hidden>
+      <input type="email" id="auth-email" placeholder="Email" autocomplete="username" required>
+      <input type="password" id="auth-pass" placeholder="Password" autocomplete="current-password" required>
+      <button class="btn btn-p" type="submit" id="auth-submit">Sign in</button>
+      <div class="auth-or">or</div>
+      <button class="btn btn-o" type="button" id="auth-google" onclick="signInWithGoogle()">Continue with Google</button>
+    </form>
+    <button class="btn btn-o" id="auth-retry" onclick="location.reload()" hidden>Retry</button>
+    <div id="auth-msg"></div>
+  </div>
+</div>
 <div class="layout">
 <nav class="sidebar" id="sidebar">
   <div class="sb-head">
@@ -218,6 +247,9 @@ textarea.ans:focus{outline:none;border-color:var(--p)}
     <button class="nav-btn" onclick="navigate('settings')" id="nav-settings">
       <span class="ico">⚙️</span><span class="ttl">API Settings</span>
       <span id="api-dot" style="width:8px;height:8px;border-radius:50%;background:#dc2626;flex-shrink:0"></span>
+    </button>
+    <button class="nav-btn" onclick="signOutUser()" id="nav-signout" style="display:none" title="Sign out">
+      <span class="ico">🚪</span><span class="ttl" id="nav-user">Sign out</span>
     </button>
   </div>
 </nav>
@@ -770,7 +802,10 @@ let progress = loadProgress();
 function loadProgress() {
   try { return JSON.parse(localStorage.getItem('qaprep_progress') || '{}'); } catch(e) { return {}; }
 }
-function saveProgress() { localStorage.setItem('qaprep_progress', JSON.stringify(progress)); }
+function saveProgress() {
+  localStorage.setItem('qaprep_progress', JSON.stringify(progress));
+  queueProgressSync();   // also saved to Firestore when signed in
+}
 
 function getModuleProgress(mid) {
   const m = ALL_MODULES.find(x => x.id === mid);
@@ -930,7 +965,7 @@ function renderDashboard() {
       }).join('')}
     </div>
     <div style="text-align:center;margin-top:10px">
-      <button class="btn btn-o btn-sm" onclick="if(confirm('Reset all progress?')){localStorage.removeItem('qaprep_progress');progress={};render()}">↺ Reset All Progress</button>
+      <button class="btn btn-o btn-sm" onclick="if(confirm('Reset all progress?')){progress={};saveProgress();updateSidebar();render()}">↺ Reset All Progress</button>
     </div>
   </div>`;
 }
@@ -1190,10 +1225,17 @@ function md(raw) {
 
 // ─── FIREBASE ────────────────────────────────────────────────────────────────
 let db = null;
+let auth = null;
+let currentUser = null;
+let fbConfig = null;      // active Firebase config
+let fbSource = null;      // 'netlify' | 'local'
+let appStarted = false;
 
-function getFirebaseConfig() {
+// Local-development fallback only: config pasted into Settings and kept in localStorage.
+function getLocalFirebaseConfig() {
   try { return JSON.parse(localStorage.getItem('qaprep_fb_config') || 'null'); } catch { return null; }
 }
+function getFirebaseConfig() { return fbConfig; }
 function saveFirebaseConfig(raw) {
   try {
     // Firebase console gives JS syntax — strip comment lines, variable declaration, trailing semicolon
@@ -1215,22 +1257,225 @@ function saveFirebaseConfig(raw) {
 }
 function clearFirebaseConfig() {
   localStorage.removeItem('qaprep_fb_config');
-  db = null;
   alert('Firebase config cleared. Reloading…');
   location.reload();
 }
-function initFirebase() {
-  const config = getFirebaseConfig();
-  if (!config || !config.projectId) return;
+
+// Firebase config comes from Netlify environment variables via /api/firebase-config.
+// On localhost without the Netlify functions running, fall back to the localStorage copy.
+async function loadFirebaseConfig() {
+  let error = '';
   try {
-    if (!firebase.apps.length) firebase.initializeApp(config);
+    const res  = await fetch('/api/firebase-config', { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.firebase?.projectId) { fbSource = 'netlify'; return { config: data.firebase }; }
+    error = data.error?.message || `Could not load Firebase config (HTTP ${res.status}).`;
+  } catch(e) { error = 'Could not load Firebase config: ' + e.message; }
+  if (isLocal()) {
+    const local = getLocalFirebaseConfig();
+    if (local?.projectId) { fbSource = 'local'; return { config: local }; }
+  }
+  return { config: null, error };
+}
+
+// ─── PROGRESS SYNC ───────────────────────────────────────────────────────────
+// Progress is kept in Firestore at progress/{uid} so it follows the account across
+// devices. localStorage stays as a local copy and as the store when not signed in.
+const PROGRESS_SYNC_KEY = 'qaprep_progress_sync';   // 'clean' once this browser's copy is in Firestore
+let progressDoc = null;
+let progressTimer = null;
+
+function mergeProgress(base, over) {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(over || {})) {
+    const both = v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object';
+    out[k] = both ? mergeProgress(out[k], v) : v;
+  }
+  return out;
+}
+
+function queueProgressSync() {
+  if (!progressDoc) return;
+  localStorage.setItem(PROGRESS_SYNC_KEY, 'dirty');
+  clearTimeout(progressTimer);
+  progressTimer = setTimeout(pushProgress, 800);
+}
+
+async function pushProgress() {
+  clearTimeout(progressTimer);
+  progressTimer = null;
+  if (!progressDoc) return;
+  const sent = JSON.stringify(progress);
+  try {
+    await progressDoc.set({ data: JSON.parse(sent), updatedAt: new Date().toISOString() });
+    if (JSON.stringify(progress) === sent && !progressTimer) localStorage.setItem(PROGRESS_SYNC_KEY, 'clean');
+  } catch(e) { console.warn('Progress sync failed:', e.message); }
+}
+
+function initProgressSync() {
+  progressDoc = db.collection('progress').doc(currentUser.uid);
+  let first = true;
+  progressDoc.onSnapshot(snap => {
+    // Ignore echoes of our own unsent/unconfirmed changes.
+    if (snap.metadata.hasPendingWrites || progressTimer) return;
+    const remote = snap.exists ? (snap.data().data || {}) : null;
+    if (first) {
+      first = false;
+      // Progress made in this browser that never reached Firestore (including
+      // everything from before sync existed) is merged in rather than discarded.
+      const unsynced = localStorage.getItem(PROGRESS_SYNC_KEY) !== 'clean' && Object.keys(progress).length > 0;
+      if (!remote || unsynced) {
+        progress = mergeProgress(remote || {}, progress);
+        localStorage.setItem('qaprep_progress', JSON.stringify(progress));
+        pushProgress();
+        refreshProgressUI();
+        return;
+      }
+    }
+    progress = remote || {};
+    localStorage.setItem('qaprep_progress', JSON.stringify(progress));
+    localStorage.setItem(PROGRESS_SYNC_KEY, 'clean');
+    refreshProgressUI();
+  }, err => console.warn('Progress listener:', err.message));
+}
+
+function refreshProgressUI() {
+  if (!appStarted) return;
+  updateSidebar();
+  if (state.view === 'dashboard') render();
+}
+
+// ─── LOGIN GATE ──────────────────────────────────────────────────────────────
+let gateNotice = '';   // message carried across the sign-out that follows a rejected login
+
+function showGate(mode, message) {
+  document.body.classList.add('locked');
+  document.getElementById('auth-form').hidden  = mode !== 'login';
+  document.getElementById('auth-retry').hidden = mode !== 'error';
+  document.getElementById('auth-sub').textContent =
+    mode === 'login' ? 'Sign in to continue.' : mode === 'error' ? 'The app is locked.' : 'Checking access…';
+  document.getElementById('auth-msg').textContent = message || '';
+  const btn = document.getElementById('auth-submit');
+  btn.disabled = false; btn.textContent = 'Sign in';
+}
+
+function authErrorText(e) {
+  switch (e.code) {
+    case 'auth/invalid-credential':
+    case 'auth/invalid-login-credentials':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+    case 'auth/invalid-email':        return 'Incorrect email or password.';
+    case 'auth/too-many-requests':    return 'Too many attempts. Try again in a few minutes.';
+    case 'auth/operation-not-allowed':return 'This sign-in method is not enabled in Firebase → Authentication → Sign-in method.';
+    case 'auth/unauthorized-domain':  return 'This site is not an authorised domain. Add it in Firebase → Authentication → Settings → Authorised domains.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request': return '';
+    case 'auth/network-request-failed':  return 'Network error. Check your connection and try again.';
+    default: return e.message || 'Sign-in failed.';
+  }
+}
+
+function signInWithPassword(ev) {
+  ev.preventDefault();
+  const btn = document.getElementById('auth-submit');
+  btn.disabled = true; btn.textContent = 'Signing in…';
+  document.getElementById('auth-msg').textContent = '';
+  auth.signInWithEmailAndPassword(
+    document.getElementById('auth-email').value.trim(),
+    document.getElementById('auth-pass').value
+  ).catch(e => showGate('login', authErrorText(e)));
+  return false;
+}
+
+function signInWithGoogle() {
+  document.getElementById('auth-msg').textContent = '';
+  auth.signInWithPopup(new firebase.auth.GoogleAuthProvider())
+    .catch(e => showGate('login', authErrorText(e)));
+}
+
+function signOutUser() {
+  if (!auth) return;
+  auth.signOut().then(() => location.reload());
+}
+
+// The allowed email lives in the Netlify env var ALLOWED_EMAIL and is checked server-side.
+async function checkAllowed(user) {
+  let res;
+  try {
+    res = await fetch('/api/auth-check', {
+      cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + await user.getIdToken() }
+    });
+  } catch(e) {
+    return isLocal() ? { ok: true } : { ok: false, retry: true, message: 'Could not verify access: ' + e.message };
+  }
+  if (res.ok) return { ok: true };
+  if (isLocal() && fbSource === 'local') return { ok: true };  // plain local server — no Netlify functions
+  const data = await res.json().catch(() => ({}));
+  const message = data.error?.message || `Could not verify access (HTTP ${res.status}).`;
+  return { ok: false, retry: res.status !== 403 && res.status !== 401, message };
+}
+
+async function onAuthChange(user) {
+  if (!user) {
+    currentUser = null;
+    if (appStarted) { location.reload(); return; }   // session ended elsewhere — lock again
+    showGate('login', gateNotice); gateNotice = '';
+    return;
+  }
+  showGate('checking');
+  const check = await checkAllowed(user);
+  if (!check.ok) {
+    if (check.retry) { showGate('error', check.message); return; }
+    gateNotice = `${user.email || 'This account'} is not authorised to use this app.`;
+    await auth.signOut();
+    return;
+  }
+  currentUser = user;
+  startApp();
+}
+
+function startApp() {
+  if (appStarted) return;
+  appStarted = true;
+  if (auth) {
     db = firebase.firestore();
     // Real-time badge counter
     db.collection('notes').onSnapshot(
       snap => { const el = document.getElementById('notes-count'); if (el) el.textContent = snap.size; },
       err  => console.warn('Notes listener:', err.message)
     );
-  } catch(e) { console.error('Firebase init failed:', e.message); }
+    if (currentUser) initProgressSync();
+  }
+  if (currentUser) {
+    document.getElementById('nav-signout').style.display = '';
+    document.getElementById('nav-user').textContent = 'Sign out';
+    document.getElementById('nav-signout').title = 'Signed in as ' + (currentUser.email || '');
+  }
+  document.body.classList.remove('locked');
+  buildSidebar();
+  render();
+}
+
+async function boot() {
+  showGate('checking');
+  const { config, error } = await loadFirebaseConfig();
+  if (!config) {
+    // Local development with no Firebase project: run without login or Saved Notes.
+    if (isLocal()) { startApp(); return; }
+    showGate('error', error);
+    return;
+  }
+  try {
+    fbConfig = config;
+    if (!firebase.apps.length) firebase.initializeApp(config);
+    auth = firebase.auth();
+    auth.onAuthStateChanged(onAuthChange);
+  } catch(e) {
+    console.error('Firebase init failed:', e.message);
+    showGate('error', 'Firebase init failed: ' + e.message);
+  }
 }
 
 // ─── NOTES ───────────────────────────────────────────────────────────────────
@@ -1373,7 +1618,10 @@ async function callClaude(messages, systemPrompt) {
     // Hosted on Netlify: call the serverless proxy — API key stays server-side
     const res = await fetch('/api/claude', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        ...(currentUser ? { Authorization: 'Bearer ' + await currentUser.getIdToken() } : {})
+      },
       body: JSON.stringify(payload)
     });
     if (!res.ok) {
@@ -1572,33 +1820,39 @@ function renderSettings() {
     <div class="settings-panel">
       <h3>🔥 Firebase Configuration <span style="font-size:11px;background:${db?'#dcfce7':'#fee2e2'};color:${db?'#16a34a':'#dc2626'};padding:2px 7px;border-radius:8px;margin-left:6px">${db ? '● Connected' : '● Not configured'}</span></h3>
       <p style="font-size:12px;color:var(--g6);margin-bottom:10px;line-height:1.6">
-        Firebase Firestore stores your Saved Notes so they persist across devices and sessions. The Firebase config is public-safe — security is enforced by Firestore rules on your project.
+        Firebase handles sign-in and stores your Saved Notes and your progress in Firestore. The config is loaded from Netlify environment variables — nothing is pasted into the browser.
       </p>
+      ${fbSource === 'local' || (local && !db) ? `
       <div style="background:var(--g1);border:1px solid var(--g3);border-radius:7px;padding:12px;font-size:12px;color:var(--g7);line-height:1.8;margin-bottom:12px">
-        <strong>Setup steps:</strong><br>
-        1. Go to <strong>console.firebase.google.com</strong> → Create a project<br>
-        2. Firestore Database → Create database → Start in <em>test mode</em><br>
-        3. Project settings → Your apps → Add Web app → Copy the <code style="background:#e5e7eb;padding:1px 4px;border-radius:3px">firebaseConfig</code> object<br>
-        4. Paste it below as JSON and click Save
+        <strong>Running locally without Netlify functions</strong> — paste the <code style="background:#e5e7eb;padding:1px 4px;border-radius:3px">firebaseConfig</code> object below (kept in this browser only), or run <code style="background:#e5e7eb;padding:1px 4px;border-radius:3px">netlify dev</code> to use the environment variables.
       </div>
       <textarea id="fb-config-field" rows="9"
         style="width:100%;padding:10px;border:1px solid var(--g3);border-radius:7px;font-size:11px;font-family:'Courier New',monospace;color:var(--g8);resize:vertical;margin-bottom:10px"
         placeholder='{\n  "apiKey": "...",\n  "authDomain": "...",\n  "projectId": "...",\n  "storageBucket": "...",\n  "messagingSenderId": "...",\n  "appId": "..."\n}'>${escHtml(localStorage.getItem('qaprep_fb_config') || '')}</textarea>
       <div style="display:flex;gap:8px">
         <button class="btn btn-p btn-sm" onclick="saveFirebaseConfig(document.getElementById('fb-config-field').value)">💾 Save &amp; Reconnect</button>
-        ${db ? `<button class="btn btn-o btn-sm" onclick="clearFirebaseConfig()">Remove Config</button>` : ''}
-      </div>
-      ${db ? `<div class="api-status ok" style="margin-top:8px">✓ Connected to Firebase project: <strong>${getFirebaseConfig()?.projectId}</strong></div>` : ''}
+        ${localStorage.getItem('qaprep_fb_config') ? `<button class="btn btn-o btn-sm" onclick="clearFirebaseConfig()">Remove Config</button>` : ''}
+      </div>` : `
+      <div style="background:var(--g1);border:1px solid var(--g3);border-radius:7px;padding:12px;font-size:12px;color:var(--g7);line-height:1.8">
+        <strong>Netlify → Site configuration → Environment variables:</strong><br>
+        <code>FIREBASE_API_KEY</code>, <code>FIREBASE_AUTH_DOMAIN</code>, <code>FIREBASE_PROJECT_ID</code>, <code>FIREBASE_STORAGE_BUCKET</code>, <code>FIREBASE_MESSAGING_SENDER_ID</code>, <code>FIREBASE_APP_ID</code><br>
+        (or one <code>FIREBASE_CONFIG</code> variable holding the whole object as JSON)<br>
+        <code>ALLOWED_EMAIL</code> — the only account allowed to sign in<br>
+        Redeploy after changing any of them.
+      </div>`}
+      ${db ? `<div class="api-status ok" style="margin-top:8px">✓ Connected to Firebase project: <strong>${escHtml(getFirebaseConfig()?.projectId || '')}</strong>${currentUser ? ` — signed in as <strong>${escHtml(currentUser.email || '')}</strong>` : ''}</div>` : ''}
+      ${currentUser ? `<button class="btn btn-o btn-sm" style="margin-top:10px" onclick="signOutUser()">🚪 Sign out</button>` : ''}
     </div>
 
     <div class="settings-panel">
       <h3>🔒 Firestore Security Rules</h3>
-      <p style="font-size:12px;color:var(--g6);margin-bottom:8px;line-height:1.5">Apply these rules in Firebase Console → Firestore → Rules. They restrict access to authenticated sessions from your own browser (using a passphrase stored in localStorage).</p>
+      <p style="font-size:12px;color:var(--g6);margin-bottom:8px;line-height:1.5">Apply these rules in Firebase Console → Firestore → Rules. They are what actually protects your notes: only your signed-in account can read or write them.</p>
       <pre style="background:var(--g9);color:#e5e7eb;border-radius:7px;padding:12px;font-size:11px;line-height:1.6;overflow-x:auto">rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /notes/{noteId} {
-      allow read, write: if true; // personal tool — tighten if needed
+    match /{document=**} {
+      allow read, write: if request.auth != null
+        &amp;&amp; request.auth.token.email == '${escHtml((currentUser?.email || 'you@example.com').toLowerCase())}';
     }
   }
 }</pre>
@@ -1613,9 +1867,7 @@ service cloud.firestore {
 }
 
 // ─── INIT ─────────────────────────────────────────────────────────────────────
-initFirebase();
-buildSidebar();
-render();
+boot();   // loads Firebase config from Netlify, then shows the login gate; the app starts after sign-in
 </script>
 </body>
 </html>

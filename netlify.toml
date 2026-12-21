@@ -14,6 +14,17 @@
   to     = "/.netlify/functions/claude"
   status = 200
 
+# Firebase config + login check, served from Netlify environment variables
+[[redirects]]
+  from   = "/api/firebase-config"
+  to     = "/.netlify/functions/firebase-config"
+  status = 200
+
+[[redirects]]
+  from   = "/api/auth-check"
+  to     = "/.netlify/functions/auth-check"
+  status = 200
+
 # Security headers for all pages
 [[headers]]
   for = "/*"
